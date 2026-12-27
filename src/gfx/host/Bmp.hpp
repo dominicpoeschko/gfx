@@ -5,7 +5,8 @@
 
 #include <array>
 #include <cstdint>
-#include <cstdio>
+#include <fstream>
+#include <ios>
 #include <span>
 #include <string>
 #include <vector>
@@ -29,21 +30,21 @@ inline bool writeBmp(std::string const&      path,
         return false;
     }
 
-    std::FILE* f = std::fopen(path.c_str(), "wb");
-    if(f == nullptr) { return false; }
+    std::ofstream f{path, std::ios::binary | std::ios::trunc};
+    if(!f) { return false; }
 
     auto const rowBytes = static_cast<std::size_t>(((w * 3) + 3) & ~3);
     auto const dataSize = static_cast<std::uint32_t>(rowBytes * static_cast<std::size_t>(h));
 
-    std::array<unsigned char, 54> hdr{};
-    auto const                    put32 = [&](std::size_t at, std::uint32_t v) {
+    std::array<char, 54> hdr{};
+    auto const           put32 = [&](std::size_t at, std::uint32_t v) {
         for(std::size_t i = 0; i < 4; ++i) {
-            hdr[at + i] = static_cast<unsigned char>(v >> (8 * i));
+            hdr[at + i] = static_cast<char>((v >> (8 * i)) & 0xFFU);
         }
     };
     auto const put16 = [&](std::size_t at, std::uint16_t v) {
-        hdr[at]     = static_cast<unsigned char>(v);
-        hdr[at + 1] = static_cast<unsigned char>(v >> 8);
+        hdr[at]     = static_cast<char>(v & 0xFFU);
+        hdr[at + 1] = static_cast<char>((v >> 8U) & 0xFFU);
     };
     hdr[0] = 'B';
     hdr[1] = 'M';
@@ -57,21 +58,22 @@ inline bool writeBmp(std::string const&      path,
     put32(34, dataSize);
     put32(38, 2835);   // 72 dpi
     put32(42, 2835);
-    std::fwrite(hdr.data(), 1, hdr.size(), f);
+    f.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
 
-    std::vector<unsigned char> row(rowBytes);
+    std::vector<char> row(rowBytes);
     for(int y = h - 1; y >= 0; --y) {
         for(int x = 0; x < w; ++x) {
             auto const c  = pixels[(static_cast<std::size_t>(y) * static_cast<std::size_t>(w))
                                    + static_cast<std::size_t>(x)];
             auto const at = static_cast<std::size_t>(x) * 3;
-            row[at]       = c.b8();
-            row[at + 1]   = c.g8();
-            row[at + 2]   = c.r8();
+            row[at]       = static_cast<char>(c.b8());
+            row[at + 1]   = static_cast<char>(c.g8());
+            row[at + 2]   = static_cast<char>(c.r8());
         }
-        std::fwrite(row.data(), 1, row.size(), f);
+        f.write(row.data(), static_cast<std::streamsize>(row.size()));
     }
-    return std::fclose(f) == 0;
+    f.close();
+    return !f.fail();
 }
 
 /// Write an image view (a canvas's `image()`, a table in memory).
@@ -96,47 +98,41 @@ bool writeBmp(std::string const& path,
 inline std::vector<Rgb565> readBmp(std::string const& path,
                                    int&               w,
                                    int&               h) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
-    if(f == nullptr) { return {}; }
+    std::ifstream f{path, std::ios::binary};
+    if(!f) { return {}; }
 
-    std::array<unsigned char, 54> hdr{};
-    if(std::fread(hdr.data(), 1, hdr.size(), f) != hdr.size() || hdr[0] != 'B' || hdr[1] != 'M'
-       || hdr[28] != 24)
+    std::array<char, 54> hdr{};
+    if(!f.read(hdr.data(), static_cast<std::streamsize>(hdr.size())) || hdr[0] != 'B'
+       || hdr[1] != 'M' || hdr[28] != 24)
     {
-        std::fclose(f);
         return {};
     }
     auto const get32 = [&](std::size_t at) {
         std::uint32_t v{};
         for(std::size_t i = 0; i < 4; ++i) {
-            v |= static_cast<std::uint32_t>(hdr[at + i]) << (8 * i);
+            v |= std::uint32_t{static_cast<unsigned char>(hdr[at + i])} << (8 * i);
         }
         return v;
     };
     w = static_cast<int>(get32(18));
     h = static_cast<int>(get32(22));
-    if(w <= 0 || h <= 0) {
-        std::fclose(f);
-        return {};
-    }
+    if(w <= 0 || h <= 0) { return {}; }
 
-    auto const                 rowBytes = static_cast<std::size_t>(((w * 3) + 3) & ~3);
-    std::vector<unsigned char> row(rowBytes);
-    std::vector<Rgb565>        out(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
-    std::fseek(f, static_cast<long>(get32(10)), SEEK_SET);
+    auto const          rowBytes = static_cast<std::size_t>(((w * 3) + 3) & ~3);
+    std::vector<char>   row(rowBytes);
+    std::vector<Rgb565> out(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
+    f.seekg(static_cast<std::streamoff>(get32(10)));
     for(int y = h - 1; y >= 0; --y) {
-        if(std::fread(row.data(), 1, row.size(), f) != row.size()) {
-            std::fclose(f);
-            return {};
-        }
+        if(!f.read(row.data(), static_cast<std::streamsize>(row.size()))) { return {}; }
         for(int x = 0; x < w; ++x) {
             auto const at = static_cast<std::size_t>(x) * 3;
             out[(static_cast<std::size_t>(y) * static_cast<std::size_t>(w))
                 + static_cast<std::size_t>(x)]
-              = Rgb565::fromRgb888(row[at + 2], row[at + 1], row[at]);
+              = Rgb565::fromRgb888(static_cast<unsigned char>(row[at + 2]),
+                                   static_cast<unsigned char>(row[at + 1]),
+                                   static_cast<unsigned char>(row[at]));
         }
     }
-    std::fclose(f);
     return out;
 }
 
