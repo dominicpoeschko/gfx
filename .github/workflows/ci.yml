@@ -1,0 +1,63 @@
+name: CI
+
+# The library's tests (test/: pixel-exact static_asserts over compile-time renderings and gfx_tests' run-time paths;
+# GFX_BUILD_TESTS, on when gfx is the top-level project), with gcc and clang. They need this repository and its mcufont
+# submodule (recursive: mcufont's cmake_helpers), freetype for mcufont's encoder, which renders the test faces at build
+# time, and the DejaVu fonts test/fonts.cmake names.
+
+on:
+    push:
+        branches:
+            - master
+    pull_request:
+        branches:
+            - master
+    workflow_dispatch:
+
+jobs:
+    test:
+        name: ${{ matrix.compiler.cc }}
+        runs-on: ubuntu-latest
+        container:
+            image: archlinux:latest
+        strategy:
+            fail-fast: false
+            matrix:
+                compiler:
+                    - {cc: gcc, cxx: g++}
+                    - {cc: clang, cxx: clang++}
+
+        steps:
+            - name: Set up C++ environment
+              run: |
+                pacman -Syu --noconfirm --disable-download-timeout
+                pacman -S --noconfirm --disable-download-timeout git cmake ninja base-devel python freetype2 ttf-dejavu ${{ matrix.compiler.cc == 'clang' && 'clang' || '' }}
+
+            - name: Checkout repository
+              uses: actions/checkout@v7
+
+            # Release with its asserts (-O3, no NDEBUG: firmware ships with them, and GFX_ASSERT stays on); mcufont's
+            # generator (cmake_helpers) without LTO and -march=native, so a failure here reproduces on any machine
+            - name: Configure CMake
+              run: >
+                cmake -S . -B build -G Ninja -DGFX_BUILD_TESTS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+                -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE=-O3
+                -DUSE_NDEBUG=OFF -DUSE_LTO=OFF -DUSE_NATIVE_FLAG=OFF
+              env:
+                CC: ${{ matrix.compiler.cc }}
+                CXX: ${{ matrix.compiler.cxx }}
+
+            - name: Build tests
+              run: cmake --build build -j"$(nproc)"
+
+            - name: Run tests
+              run: ctest --test-dir build --output-on-failure -j"$(nproc)"
+
+            # clang-tidy (Kvasir_SDK master's tools/tidy.py and .clang-tidy, .github/actions/tidy) over this tree:
+            # gfx's findings fail (mcufont is not tidied), the others' are counted as foreign
+            - name: clang-tidy
+              if: matrix.compiler.cc == 'clang' && !matrix.compiler.sanitizer
+              uses: kvasir-io/Kvasir_SDK/.github/actions/tidy@master
+              timeout-minutes: 30
+              with:
+                trees: build

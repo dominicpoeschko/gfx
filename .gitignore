@@ -1,0 +1,6 @@
+build
+build_*
+compile_commands.json
+.clangd
+.cache
+.kvasir_sdk
