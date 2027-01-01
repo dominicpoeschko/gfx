@@ -37,12 +37,13 @@ jobs:
               uses: actions/checkout@v7
 
             # Release with its asserts (-O3, no NDEBUG: firmware ships with them, and GFX_ASSERT stays on); mcufont's
-            # generator (cmake_helpers) without LTO and -march=native, so a failure here reproduces on any machine
+            # generator (cmake_helpers) without LTO and -march=native, so a failure here reproduces on any machine; a
+            # warning fails the build, the generator's too
             - name: Configure CMake
               run: >
                 cmake -S . -B build -G Ninja -DGFX_BUILD_TESTS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
                 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE=-O3
-                -DUSE_NDEBUG=OFF -DUSE_LTO=OFF -DUSE_NATIVE_FLAG=OFF
+                -DUSE_NDEBUG=OFF -DUSE_LTO=OFF -DUSE_NATIVE_FLAG=OFF -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
               env:
                 CC: ${{ matrix.compiler.cc }}
                 CXX: ${{ matrix.compiler.cxx }}
